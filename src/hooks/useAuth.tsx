@@ -1,0 +1,47 @@
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { Session, User } from "@supabase/supabase-js";
+import { supabase } from "@/integrations/supabase/client";
+
+interface AuthCtx {
+  user: User | null;
+  session: Session | null;
+  loading: boolean;
+  signOut: () => Promise<void>;
+}
+
+const Ctx = createContext<AuthCtx>({ user: null, session: null, loading: true, signOut: async () => {} });
+
+export const AuthProvider = ({ children }: { children: ReactNode }) => {
+  const [session, setSession] = useState<Session | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+      setLoading(false);
+    });
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setLoading(false);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // Claim legacy projects once per session
+  useEffect(() => {
+    if (!session) return;
+    const key = `claimed_legacy_${session.user.id}`;
+    if (localStorage.getItem(key)) return;
+    (supabase.rpc as any)("claim_unowned_projects").then(({ error }: any) => {
+      if (!error) localStorage.setItem(key, "1");
+    });
+  }, [session]);
+
+  const signOut = async () => {
+    await supabase.auth.signOut();
+  };
+
+  return <Ctx.Provider value={{ user: session?.user ?? null, session, loading, signOut }}>{children}</Ctx.Provider>;
+};
+
+export const useAuth = () => useContext(Ctx);
