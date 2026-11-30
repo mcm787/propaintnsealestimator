@@ -488,18 +488,68 @@ const AdvancedPaintCalculator = () => {
     const toastId = toast.loading(language === "spanish" ? "Analizando foto con IA..." : "Analyzing photo with AI...");
 
     try {
+      const imageUrl = URL.createObjectURL(file);
+      let compressedImage: Blob;
+      try {
+        const image = new Image();
+        await new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve();
+          image.onerror = () => reject(new Error("Failed to load image"));
+          image.src = imageUrl;
+        });
+
+        const scale = Math.min(1, 1024 / image.naturalWidth);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Unable to process image");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+        compressedImage = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (blob) => blob ? resolve(blob) : reject(new Error("Unable to compress image")),
+            "image/jpeg",
+            0.8,
+          );
+        });
+      } finally {
+        URL.revokeObjectURL(imageUrl);
+      }
+
       const base64String = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.onerror = (error) => reject(error);
-        reader.readAsDataURL(file);
+        reader.onload = () => {
+          const result = reader.result;
+          if (typeof result !== "string") {
+            reject(new Error("Unable to read compressed image"));
+            return;
+          }
+          resolve(result.split(",")[1]);
+        };
+        reader.onerror = () => reject(reader.error || new Error("Unable to read compressed image"));
+        reader.readAsDataURL(compressedImage);
       });
 
       const { data, error } = await supabase.functions.invoke("analyze-room-photo", {
-        body: { imageBase64: base64String, mimeType: file.type || "image/jpeg" },
+        body: { imageBase64: base64String, mimeType: "image/jpeg" },
       });
 
-      if (error) throw new Error(error.message || "Failed to call Edge Function");
+      if (error) {
+        let errorMessage = error.message || "Failed to call Edge Function";
+        if (error.context instanceof Response) {
+          const responseText = await error.context.clone().text();
+          if (responseText) {
+            try {
+              const responseBody = JSON.parse(responseText);
+              errorMessage = responseBody.error || responseBody.message || responseText;
+            } catch {
+              errorMessage = responseText;
+            }
+          }
+        }
+        throw new Error(errorMessage);
+      }
       if (data?.error) throw new Error(data.error);
 
       const newRoom: Room = {
