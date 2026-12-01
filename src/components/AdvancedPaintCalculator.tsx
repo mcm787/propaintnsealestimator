@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { useLanguage } from "@/contexts/LanguageContext";
+import ContractReviewDialog from "./ContractReviewDialog";
+import { ContractDocumentData, ContractMaterialLine } from "@/lib/generateContractPdf";
 
 const fmt = (n: number, decimals = 2) =>
   n.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -91,6 +93,8 @@ const AdvancedPaintCalculator = () => {
   const [isPrepCostManuallyEdited, setIsPrepCostManuallyEdited] = useState(false);
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [showLoadDialog, setShowLoadDialog] = useState(false);
+  const [showContractDialog, setShowContractDialog] = useState(false);
+  const [contractDraft, setContractDraft] = useState<ContractDocumentData | null>(null);
   const [quoteCredit, setQuoteCredit] = useState<string>("0");
   const [overridePaintQty, setOverridePaintQty] = useState<string>("");
   const [overridePrimerQty, setOverridePrimerQty] = useState<string>("");
@@ -863,6 +867,120 @@ const AdvancedPaintCalculator = () => {
     } catch (err: any) { toast.error("Upload failed: " + err.message, { id: toastId }); }
   };
 
+  const openContractReview = () => {
+    if (!results) {
+      toast.error(language === "spanish" ? "Calcule un estimado primero." : "Calculate an estimate first.");
+      return;
+    }
+
+    const included = (key: string, amount: number) => isIncluded(key) ? amount : 0;
+    const appliedCredit = included("credit", parseFloat(quoteCredit) || 0);
+    const labor = included("labor", results.laborCost);
+    const tax = included("tax", results.tax);
+    let paintMaterials = 0;
+    let pails = 0;
+    let additionalProducts = 0;
+    let total: number;
+    let materialLines: ContractMaterialLine[];
+
+    if (projectType === "roofWaterproofing") {
+      pails = included("pailsCost", results.pailsCost || 0);
+      additionalProducts = included("productsCost", results.paintCost);
+      total = pails + additionalProducts + tax + labor - appliedCredit;
+      materialLines = [
+        ...roofProject.pailLines
+          .filter((line) => line.quantity > 0)
+          .map((line) => ({
+            name: line.productName || (language === "spanish" ? "Sellador de techo" : "Roof sealer"),
+            quantity: `${line.quantity} ${language === "spanish" ? "pailas de 5 gal" : "5-gal pails"}`,
+            specification: `${line.coveragePerPail} ${language === "spanish" ? "pies² por paila" : "sq ft per pail"}`,
+          })),
+        ...roofProject.productLines
+          .filter((line) => line.productName && line.quantity > 0)
+          .map((line) => ({
+            name: line.productName,
+            quantity: String(line.quantity),
+            specification: language === "spanish" ? "Producto adicional" : "Additional product",
+          })),
+      ];
+      additionalProducts -= appliedCredit;
+    } else {
+      const paintCost = included("paintCost", results.paintCost);
+      const primerCost = included("primerCost", results.primerCost);
+      const prepCost = included("prepCost", results.prepCost);
+      pails = included("pailsCost", results.pailsCost || 0);
+      paintMaterials = paintCost + primerCost + prepCost + pails - appliedCredit;
+      total = paintMaterials + tax + labor;
+      materialLines = paintProductLines
+        .filter((line) => line.productName && line.quantity > 0)
+        .map((line) => ({
+          name: line.productName === "__custom" ? (line.customProductName || "") : line.productName,
+          quantity: `${line.quantity} ${language === "spanish" ? "gal" : "gal"}`,
+          specification: line.type === "primer" ? "Primer" : (language === "spanish" ? "Pintura" : "Paint"),
+        }));
+      if (materialLines.length === 0) {
+        const paintGallons = results.breakdown.reduce((sum, room) => sum + room.paintGallons, 0);
+        const primerGallons = results.breakdown.reduce((sum, room) => sum + room.primerGallons, 0);
+        if (paintGallons > 0) {
+          materialLines.push({
+            name: language === "spanish" ? "Pintura" : "Paint",
+            quantity: `${paintGallons.toFixed(1)} gal`,
+            specification: "",
+          });
+        }
+        if (primerGallons > 0) {
+          materialLines.push({
+            name: "Primer",
+            quantity: `${primerGallons.toFixed(1)} gal`,
+            specification: "",
+          });
+        }
+      }
+    }
+
+    if (total <= 0) {
+      toast.error(language === "spanish" ? "El total del estimado debe ser mayor que cero." : "The estimate total must be greater than zero.");
+      return;
+    }
+
+    const now = new Date();
+    const issueDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const contractNumber = Math.floor(100000 + Math.random() * 900000);
+    const quoteNumber = Math.floor(100000 + Math.random() * 900000);
+    const deposit = Math.min(500, total);
+    const commencementPayment = Math.max(0, total * 0.7 - deposit);
+    const finalBalance = Math.max(0, total - deposit - commencementPayment);
+
+    setContractDraft({
+      language,
+      service: projectType === "roofWaterproofing" ? "roof" : "painting",
+      contractNumber: `BPS-${now.getFullYear()}-${contractNumber}`,
+      quoteReference: `EST-${quoteNumber}`,
+      issueDate,
+      clientName: clientInfo.name,
+      clientId: "",
+      phone: clientInfo.phone,
+      email: clientInfo.email,
+      propertyAddress: clientInfo.address,
+      projectDescription: clientInfo.projectDescription,
+      startDate: "",
+      endDate: "",
+      roofSquareFeet: roofProject.squareFeet,
+      materialLines,
+      paintMaterials,
+      pails,
+      additionalProducts,
+      tax,
+      labor,
+      total,
+      deposit,
+      commencementPayment,
+      finalBalance,
+      quoteCredit: appliedCredit,
+    });
+    setShowContractDialog(true);
+  };
+
   return (
     <div className="w-full max-w-4xl mx-auto space-y-4 sm:space-y-5 overflow-x-hidden">
       <div className="rounded-2xl border border-border/50 bg-card p-4 sm:p-6 shadow-[var(--shadow-card)]">
@@ -1121,6 +1239,14 @@ const AdvancedPaintCalculator = () => {
               </Button>
             </div>
 
+            <Button
+              onClick={openContractReview}
+              variant="outline"
+              className="mt-3 h-12 w-full border-2 border-secondary text-base font-bold text-secondary rounded-xl"
+            >
+              {language === "spanish" ? "Revisar y generar contrato" : "Review and generate contract"}
+            </Button>
+
             <div className="mt-4 p-4 border border-border/50 rounded-xl bg-muted/20">
               <h4 className="text-sm font-bold mb-3">☁️ Cloud Upload (MEGA)</h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1161,6 +1287,15 @@ const AdvancedPaintCalculator = () => {
             </Button>
           </div>
         </div>
+      )}
+
+      {contractDraft && (
+        <ContractReviewDialog
+          key={contractDraft.contractNumber}
+          open={showContractDialog}
+          onOpenChange={setShowContractDialog}
+          initialData={contractDraft}
+        />
       )}
     </div>
   );
